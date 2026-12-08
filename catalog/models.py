@@ -51,7 +51,11 @@ class Product(models.Model):
     @property
     def ingredient_names(self):
         """재료 이름을 가나다순으로 최대 3개, 나머지는 '외 N개'로 줄인다. (요구사항 R3)"""
-        names = [i.name for i in self.ingredients.order_by("name")]
+        # 목록 뷰가 Prefetch(to_attr="sorted_ingredients")로 이름순으로 미리 가져왔으면 그 값을 쓴다.
+        prefetched = getattr(self, "sorted_ingredients", None)
+        if prefetched is None:
+            prefetched = self.ingredients.order_by("name")
+        names = [i.name for i in prefetched]
         if len(names) <= 3:
             return ", ".join(names)
         return f"{', '.join(names[:3])} 외 {len(names) - 3}개"
@@ -59,13 +63,22 @@ class Product(models.Model):
     @property
     def stock_total(self):
         """영업 중인 매장의 재고만 더한다. 휴업 매장 재고는 팔 수 없으므로 빼야 한다. (요구사항 R4)"""
+        # 목록 뷰가 Prefetch(to_attr="open_stocks")로 영업 매장 재고를 미리 가져왔으면 그 값을 쓴다.
+        prefetched = getattr(self, "open_stocks", None)
+        if prefetched is not None:
+            return sum(s.quantity for s in prefetched)
         total = self.stocks.filter(store__is_open=True).aggregate(total=Sum("quantity"))["total"]
         return total or 0
 
     @property
     def rating_summary(self):
         """숨김 리뷰를 뺀 평균 별점을 소수 첫째 자리까지(둘째 자리에서 반올림) 보여 준다. (요구사항 R5)"""
-        agg = self.reviews.filter(is_hidden=False).aggregate(total=Sum("rating"), count=Count("id"))
+        # 목록 뷰가 Prefetch(to_attr="visible_reviews")로 숨기지 않은 리뷰를 미리 가져왔으면 그 값을 쓴다.
+        prefetched = getattr(self, "visible_reviews", None)
+        if prefetched is not None:
+            agg = {"total": sum(r.rating for r in prefetched), "count": len(prefetched)}
+        else:
+            agg = self.reviews.filter(is_hidden=False).aggregate(total=Sum("rating"), count=Count("id"))
         if not agg["count"]:
             return "리뷰 없음"
         average = (Decimal(agg["total"]) / Decimal(agg["count"])).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
